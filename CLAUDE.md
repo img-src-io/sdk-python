@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What This Is
 
-Official Python SDK for the [img-src.io](https://img-src.io) image CDN API. The code was originally bootstrapped from the OpenAPI spec at `api/openapi.json` in the main repo and is now maintained manually — edit files directly. The per-file `DO NOT EDIT` headers are historical. API changes should still go to [img-src-io/api](https://github.com/img-src-io/api) first to keep the spec in sync.
+Official Python SDK for the [img-src.io](https://img-src.io) image CDN API. The code was originally bootstrapped from the OpenAPI spec at `api/openapi.json` in the main repo and is now maintained manually — edit files directly. The per-file `DO NOT EDIT` headers are historical. API changes start in `api/openapi.json` of the main img-src repository; mirror them here by hand.
 
 Package name: `img-src` (import as `img_src`). Python >=3.9.2. Uses `httpx` for HTTP, `pydantic` v2 for models.
 
