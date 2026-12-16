@@ -4,64 +4,63 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What This Is
 
-Official Python SDK for the [img-src.io](https://img-src.io) image CDN API. The code was originally bootstrapped from the OpenAPI spec at `api/openapi.json` in the main repo and is now maintained manually — edit files directly. The per-file `DO NOT EDIT` headers are historical. API changes start in `api/openapi.json` of the main img-src repository; mirror them here by hand.
+Official Python SDK for the [img-src.io](https://img-src.io) image CDN API. It was bootstrapped with a code generator and is now maintained by hand: edit the files directly and mirror API changes yourself. When the published OpenAPI spec and the API's behavior disagree, follow the behavior. Report SDK/API mismatches as issues in this repository.
 
-Package name: `img-src` (import as `img_src`). Python >=3.9.2. Uses `httpx` for HTTP, `pydantic` v2 for models.
+Package name: `img-src` (import as `img_src`). Python >=3.10. Uses `httpx` for HTTP and `pydantic` v2 for models.
 
 ## Commands
 
 ```bash
-# Setup
-python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
+uv sync                   # setup (.venv with dev dependencies)
+uv run pytest             # run all tests
+uv run pytest tests/test_images.py
+uv run pytest -k "test_name"
+uv run mypy src/          # type check
+uv run pyright            # second type checker (src/ only)
+uv run pylint src/        # lint; pylintrc sets fail-under=10
 
-# Test
-pytest                    # run all tests
-pytest tests/test_foo.py  # run single test file
-pytest -k "test_name"     # run single test by name
-
-# Type checking
-mypy src/
-pyright
-
-# Lint
-pylint src/
-
-# Build & publish
-uv build
+uv build                  # build sdist + wheel
 uv publish --token $PYPI_TOKEN   # or: ./scripts/publish.sh
 ```
 
-CI runs `pytest` across Python 3.9–3.12 on push/PR to `main`.
+CI (`.github/workflows/ci.yml`) runs `pytest` on Python 3.10–3.14 and `mypy` + `pylint` on 3.14 for pushes and PRs to `main`. A `v*` tag runs the tests again and publishes to PyPI (`cd.yml`). `pylint` 4.2 needs Python 3.11+, so the dev group installs it only there.
 
 ## Architecture
 
 ```
 src/img_src/
-├── sdk.py              # Imgsrc — main entry point, lazy-loads resource modules
-├── sdkconfiguration.py # SDKConfiguration dataclass (server, auth, retry, timeout)
-├── basesdk.py          # BaseSDK — shared HTTP request logic for all resources
-├── httpclient.py       # HttpClient/AsyncHttpClient protocols (wraps httpx)
-├── images.py           # Images resource (upload, list, search, get, delete, signed URL)
-├── presets.py          # Presets resource (CRUD, Pro plan)
-├── settings.py         # Settings resource (get/update)
-├── usage.py            # Usage resource (get stats)
-├── models/             # 47 Pydantic models + TypedDict variants (request/response types)
-├── errors/             # ImgsrcError → ErrorResponse, ResponseValidationError, etc.
+├── sdk.py              # Imgsrc — entry point, lazy-loads the resource classes
+├── sdkconfiguration.py # SDKConfiguration dataclass (server, auth, retry, timeout, clients)
+├── basesdk.py          # BaseSDK — builds, sends and retries requests; parse() maps responses and errors
+├── httpclient.py       # HttpClient/AsyncHttpClient protocols (httpx-compatible)
+├── images.py           # Images: upload, list (paginated), search, get, delete, signed URL, visibility, delete by path
+├── presets.py          # Presets (Pro): list, create, get, update, delete (by name)
+├── settings.py         # Settings: get, update
+├── usage.py            # Usage: get
+├── models/             # Pydantic models + TypedDict twins (request bodies, responses, *op.py response wrappers)
+├── errors/             # ImgsrcError → ErrorResponse, ImgsrcDefaultError, ResponseValidationError
 ├── types/              # BaseModel config, Nullable, OptionalNullable, UNSET sentinel
-├── utils/              # Serialization, retries, query params, security, URL templating
-├── _hooks/             # SDK lifecycle hooks (init, before/after request, success/error)
-└── _version.py         # Version info
+├── utils/              # retries (RetryConfig, BackoffStrategy; retries 429/500/502/503/504), logger
+└── _version.py         # __version__ and the User-Agent string
 ```
 
 **Key patterns:**
-- `Imgsrc` class uses `__getattr__` + `_sub_sdk_map` for lazy-loading resource classes (`images`, `presets`, `settings`, `usage`)
-- Each resource class extends `BaseSDK` and receives `SDKConfiguration` from the parent
-- Supports both sync and async via context managers (`with Imgsrc(...)` / `async with Imgsrc(...)`)
-- Auth: Bearer token (`bearer_auth` param) — can be a string or callable for dynamic tokens
-- All response objects wrap data models with `HTTPMetadata` (raw request/response access)
-- `UNSET` sentinel distinguishes "not provided" from `None` in optional nullable fields
-- Models have both Pydantic class and TypedDict variants for flexibility
+- Each operation is a sync method and an `_async` twin. Both call `BaseSDK._request` / `_request_async` with the method, the path, and `query` / `json` / multipart `files`+`data`, then `parse(res, expected_status, Model)`.
+- Path parameters go through `segment()`, which percent-encodes them and raises `ValueError` for empty, `.` and `..` segments (URL parsers on both sides resolve dot segments even when percent-encoded) (`delete_image_path` keeps the slashes in `filepath`).
+- `parse()` raises `ErrorResponse` for any non-2xx JSON error body, `ImgsrcDefaultError` for other failures, and `ResponseValidationError` when a success body does not fit the model.
+- Request bodies are serialized with `body(Model, value)`. One serializer on `types.BaseModel` drops fields left `UNSET` and `None` on optional fields that default to `None`; a nullable field defaulting to `UNSET` keeps an explicit `None` and sends `null` (that is how `description=None` clears a preset description).
+- Response enums (`visibility`, `plan_status`) are typed `Union[Literal[...], str]` so a new server value does not break parsing; request parameters use the closed `Literal`.
+- `basesdk` imports `img_src.errors` inside `parse()`/`_error()` so `import img_src` stays light; models load with the first resource.
+- Responses are wrapped (`UploadImageResponse.upload_response`, `.http_meta`); `ListImagesResponse.next()` pages with the API's `has_more`.
+- Auth: Bearer token (`bearer_auth`), a string or a callable read on every request.
+
+## API contract notes
+
+- Upload `target_path` is a folder; the API stores the image at `{target_path}/{file name of the multipart part}`.
+- List images filters with the `path` query parameter.
+- Signed URLs take only `expires_in_seconds` (60–604800). The SDK always sends them in a JSON body.
+- `UsageResponse.plan_status` accepts any string; known values are `active`, `cancelled`, `expired`, `none`.
+- The SDK covers what an `imgsrc_` API key may call. Session-only routes (API keys, passkeys, account deletion, subscription changes) and `GET /api/v1/subscription` are intentionally left out.
 
 ## Pull Requests
 

@@ -13,4 +13,4 @@ A clear description of the problem. Ex. "I'm always frustrated when..."
 
 **Additional context**:
 
-**Note**: This SDK is auto-generated from the OpenAPI spec. API changes should be requested at https://github.com/img-src-io/api
+**Note**: If you need an endpoint or parameter the img-src API does not offer yet, say so here; the SDK can only expose what the API supports.

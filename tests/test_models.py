@@ -1,6 +1,9 @@
-"""Tests for new and modified models added in the latest OpenAPI sync."""
+"""Tests for model construction, validation and serialization."""
 
 from datetime import datetime, timezone
+
+import pydantic
+import pytest
 
 import img_src.models as models
 from img_src.models import (
@@ -8,13 +11,9 @@ from img_src.models import (
     AvailableFormats,
     CdnUrls,
     Credits,
-    DeletePresetRequest,
-    Format,
     ImageListItem,
     MetadataResponse,
     SearchResult,
-    UpdateVisibilityRequest,
-    UpdateVisibilityRequestBody,
     UpdateVisibilityResponse,
     UpdateVisibilityResponse1,
     UploadImageRequestBody,
@@ -67,23 +66,6 @@ class TestUpdateVisibilityResponse:
         assert resp.id == "abc123"
         assert resp.visibility == "public"
         assert resp.message == "Visibility updated"
-
-
-class TestUpdateVisibilityRequestBody:
-    def test_creation(self):
-        body = UpdateVisibilityRequestBody(visibility="private")
-        assert body.visibility == "private"
-
-
-class TestUpdateVisibilityRequest:
-    def test_creation(self):
-        req = UpdateVisibilityRequest(
-            id="img-123",
-            body=UpdateVisibilityRequestBody(visibility="public"),
-        )
-        assert req.id == "img-123"
-        assert req.body is not None
-        assert req.body.visibility == "public"
 
 
 class TestUpdateVisibilityResponse1:
@@ -181,32 +163,30 @@ class TestUsageResponseCredits:
         assert "credits" in UsageResponse.model_fields
 
 
+FILE = {"file_name": "photo.png", "content": b"png"}
+
+
 class TestUploadRequestBodyVisibility:
     def test_optional_none(self):
-        body = UploadImageRequestBody()
+        body = UploadImageRequestBody(file=FILE)
         assert body.visibility is None
 
     def test_with_value(self):
-        body = UploadImageRequestBody(visibility="private")
+        body = UploadImageRequestBody(file=FILE, visibility="private")
         assert body.visibility == "private"
 
+    def test_rejects_unknown_visibility(self):
+        with pytest.raises(pydantic.ValidationError):
+            UploadImageRequestBody(file=FILE, visibility="hidden")
 
-# ---------------------------------------------------------------------------
-# 4. DeletePreset uses name parameter
-# ---------------------------------------------------------------------------
-
-
-class TestDeletePresetRequest:
-    def test_uses_name(self):
-        req = DeletePresetRequest(name="thumbnail")
-        assert req.name == "thumbnail"
-
-    def test_no_id_field(self):
-        assert "id" not in DeletePresetRequest.model_fields
+    def test_requires_file(self):
+        # The API answers 400 "Missing file in request" without one.
+        with pytest.raises(pydantic.ValidationError):
+            UploadImageRequestBody.model_validate({"target_path": "blog"})
 
 
 # ---------------------------------------------------------------------------
-# 5. Module exports
+# 4. Module exports
 # ---------------------------------------------------------------------------
 
 NEW_SYMBOLS = [
@@ -215,10 +195,6 @@ NEW_SYMBOLS = [
     "Credits",
     "CreditsTypedDict",
     "Visibility",
-    "UpdateVisibilityRequest",
-    "UpdateVisibilityRequestTypedDict",
-    "UpdateVisibilityRequestBody",
-    "UpdateVisibilityRequestBodyTypedDict",
     "UpdateVisibilityResponse",
     "UpdateVisibilityResponseTypedDict",
     "UpdateVisibilityResponse1",
@@ -238,7 +214,7 @@ class TestModuleExports:
 
 
 # ---------------------------------------------------------------------------
-# 6. Serialization
+# 5. Serialization
 # ---------------------------------------------------------------------------
 
 
@@ -278,38 +254,10 @@ class TestSerialization:
         assert data["active_signed_url"]["signed_url"] == "https://example.com/signed"
         assert "cdn_url" in data
 
-    def test_update_visibility_request_serialization(self):
-        req = UpdateVisibilityRequest(
-            id="img-123",
-            body=UpdateVisibilityRequestBody(visibility="public"),
-        )
-        data = req.model_dump()
-        assert data["id"] == "img-123"
-        assert data["body"]["visibility"] == "public"
-
-    def test_upload_request_body_serialization_with_visibility(self):
-        body = UploadImageRequestBody(visibility="private")
-        data = body.model_dump()
-        assert data["visibility"] == "private"
-
-    def test_upload_request_body_serialization_without_visibility(self):
-        body = UploadImageRequestBody()
-        data = body.model_dump()
-        assert "visibility" not in data
-
 
 # ---------------------------------------------------------------------------
-# 7. JXL format support
+# 6. JXL format support
 # ---------------------------------------------------------------------------
-
-
-class TestFormatEnum:
-    def test_includes_jxl(self):
-        assert "jxl" in Format.__args__
-
-    def test_all_formats(self):
-        expected = {"webp", "avif", "jpeg", "png", "jxl"}
-        assert set(Format.__args__) == expected
 
 
 class TestAvailableFormatsJxl:
