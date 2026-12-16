@@ -82,7 +82,7 @@ def uploaded_image(sdk):
                 "content": png_data,
                 "content_type": "image/png",
             },
-            "target_path": f"__sdk_e2e_test/python/test-image-{unique}.png",
+            "target_path": f"__sdk_e2e_test/python/{unique}",
         }
     )
     assert res.upload_response is not None
@@ -127,6 +127,9 @@ class TestUpload:
         assert uploaded_image.size > 0
         assert uploaded_image.format_ == "png"
         assert uploaded_image.visibility == "public"
+        # target_path is a folder: the API appends the uploaded file's name.
+        assert uploaded_image.paths[0].startswith("__sdk_e2e_test/python/")
+        assert uploaded_image.paths[0].endswith("/test-image.png")
 
 
 @skip_no_api_key

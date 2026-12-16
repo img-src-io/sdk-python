@@ -20,5 +20,5 @@ When using this SDK:
 
 1. **Never hardcode API keys** - Use environment variables
 2. **Keep dependencies updated** - Run `pip audit` or use `safety check`
-3. **Use HTTPS only** - The SDK enforces HTTPS by default
+3. **Use HTTPS only** - The default server URL uses HTTPS
 4. **Validate user input** - Before passing to SDK methods

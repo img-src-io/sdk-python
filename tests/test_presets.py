@@ -1,71 +1,122 @@
-"""Tests for the Presets.delete_preset resource method with name parameter."""
+"""Presets: the request each method sends and how it parses the API's responses."""
+
 
 import pytest
 
-from img_src import errors
-from img_src.models import DeletePresetResponse1
-from tests.conftest import make_mock_response
+from img_src import errors, models
+from tests.conftest import PRESET, error_body, json_response
+
+
+class TestListPresets:
+    def test_parses_list(self, call, transport):
+        transport.reply(json_response(200, {"presets": [PRESET], "total": 1}))
+
+        res = call("presets.list_presets")
+
+        assert transport.last.method == "GET"
+        assert transport.last.url.path == "/api/v1/settings/presets"
+        assert res.list_presets_response.presets[0].description is None
+        assert res.list_presets_response.total == 1
+
+    def test_free_plan_is_an_error_response(self, call, transport):
+        transport.reply(
+            json_response(
+                403, error_body("PRO_REQUIRED", "Presets are a Pro feature.", 403)
+            )
+        )
+
+        with pytest.raises(errors.ErrorResponse) as exc:
+            call("presets.list_presets")
+
+        assert exc.value.data.error.code == "PRO_REQUIRED"
+
+
+class TestCreatePreset:
+    def test_omits_missing_description(self, call, transport):
+        transport.reply(json_response(201, PRESET))
+
+        res = call(
+            "presets.create_preset",
+            request={"name": "thumbnail", "params": {"w": 200, "fit": "cover"}},
+        )
+
+        assert transport.last.method == "POST"
+        assert transport.last.url.path == "/api/v1/settings/presets"
+        assert transport.last_json() == {
+            "name": "thumbnail",
+            "params": {"w": 200, "fit": "cover"},
+        }
+        assert isinstance(res, models.CreatePresetResponse)
+        assert res.preset.id == "preset_abc123"
+
+    def test_sends_description(self, call, transport):
+        transport.reply(json_response(201, {**PRESET, "description": "Small"}))
+
+        call(
+            "presets.create_preset",
+            request=models.CreatePresetRequest(
+                name="thumbnail", params={"w": 200}, description="Small"
+            ),
+        )
+
+        assert transport.last_json()["description"] == "Small"
+
+
+class TestGetPreset:
+    def test_uses_id(self, call, transport):
+        transport.reply(json_response(200, PRESET))
+
+        res = call("presets.get_preset", id="preset_abc123")
+
+        assert transport.last.url.path == "/api/v1/settings/presets/preset_abc123"
+        assert res.preset.name == "thumbnail"
+
+
+class TestUpdatePreset:
+    def test_sends_only_given_fields(self, call, transport):
+        transport.reply(json_response(200, PRESET))
+
+        call("presets.update_preset", id="preset_abc123", params={"w": 300})
+
+        assert transport.last.method == "PUT"
+        assert transport.last.url.path == "/api/v1/settings/presets/preset_abc123"
+        assert transport.last_json() == {"params": {"w": 300}}
+
+    def test_none_description_clears_it(self, call, transport):
+        transport.reply(json_response(200, PRESET))
+
+        call("presets.update_preset", id="preset_abc123", name="thumb", description=None)
+
+        assert transport.last_json() == {"name": "thumb", "description": None}
+
+    def test_name_conflict(self, call, transport):
+        transport.reply(
+            json_response(409, error_body("CONFLICT", "Preset name already exists", 409))
+        )
+
+        with pytest.raises(errors.ErrorResponse) as exc:
+            call("presets.update_preset", id="preset_abc123", name="taken")
+
+        assert exc.value.status_code == 409
 
 
 class TestDeletePreset:
-    def test_uses_name_param(self, make_sdk, mock_client):
-        mock_client.response = make_mock_response(200, {
-            "success": True,
-            "message": "Preset deleted",
-        })
+    def test_uses_name_not_id(self, call, transport):
+        transport.reply(
+            json_response(200, {"success": True, "message": "Preset has been deleted"})
+        )
 
-        result = make_sdk.presets.delete_preset(name="thumbnail")
+        res = call("presets.delete_preset", name="my preset")
 
-        assert isinstance(result, DeletePresetResponse1)
-        assert result.delete_preset_response is not None
-        assert result.delete_preset_response.success is True
+        assert transport.last.method == "DELETE"
+        assert transport.last.url.raw_path == b"/api/v1/settings/presets/my%20preset"
+        assert isinstance(res, models.DeletePresetResponse1)
+        assert res.delete_preset_response.success is True
 
-    def test_path_contains_name(self, make_sdk, mock_client):
-        mock_client.response = make_mock_response(200, {
-            "success": True,
-            "message": "Preset deleted",
-        })
-
-        make_sdk.presets.delete_preset(name="my-preset")
-
-        assert mock_client.last_request is not None
-        assert mock_client.last_request.method == "DELETE"
-        assert "/api/v1/settings/presets/my-preset" in str(mock_client.last_request.url)
-
-    def test_success_response(self, make_sdk, mock_client):
-        mock_client.response = make_mock_response(200, {
-            "success": True,
-            "message": "Preset 'avatar' has been deleted",
-        })
-
-        result = make_sdk.presets.delete_preset(name="avatar")
-
-        assert result.delete_preset_response is not None
-        assert result.delete_preset_response.message == "Preset 'avatar' has been deleted"
-
-    def test_error_404(self, make_sdk, mock_client):
-        mock_client.response = make_mock_response(404, {
-            "error": {
-                "code": "NOT_FOUND",
-                "message": "Preset not found",
-                "status": 404,
-            },
-        })
+    def test_not_found(self, call, transport):
+        transport.reply(
+            json_response(404, error_body("NOT_FOUND", "Preset not found", 404))
+        )
 
         with pytest.raises(errors.ErrorResponse):
-            make_sdk.presets.delete_preset(name="nonexistent")
-
-
-class TestDeletePresetAsync:
-    @pytest.mark.asyncio
-    async def test_uses_name_param(self, make_sdk, mock_async_client):
-        mock_async_client.response = make_mock_response(200, {
-            "success": True,
-            "message": "Preset deleted",
-        })
-
-        result = await make_sdk.presets.delete_preset_async(name="thumbnail")
-
-        assert isinstance(result, DeletePresetResponse1)
-        assert result.delete_preset_response is not None
-        assert result.delete_preset_response.success is True
+            call("presets.delete_preset", name="nonexistent")
