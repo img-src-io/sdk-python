@@ -63,3 +63,6 @@ src/img_src/
 - `UNSET` sentinel distinguishes "not provided" from `None` in optional nullable fields
 - Models have both Pydantic class and TypedDict variants for flexibility
 
+## Pull Requests
+
+Write PR titles and bodies in English. The body follows `.github/PULL_REQUEST_TEMPLATE.md`: Summary, Problem, Changes, Testing, Compatibility, Not covered, Follow-ups, Checklist. Drop sections that do not apply.
