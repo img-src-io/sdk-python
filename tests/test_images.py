@@ -1,6 +1,5 @@
 """Images: the request each method sends and how it parses the API's responses."""
 
-import asyncio
 import io
 from email.parser import BytesParser
 from email.policy import default as email_policy
@@ -89,6 +88,40 @@ class TestUploadImage:
         filename, _, payload = parts["file"]
         assert filename == "photo.png"
         assert payload == b"abc"
+
+    def test_uploads_an_open_file(self, call, transport, tmp_path):
+        image = tmp_path / "photo.png"
+        image.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 64)
+        transport.reply(json_response(201, UPLOAD_RESPONSE))
+
+        with image.open("rb") as f:
+            call(
+                "images.upload_image",
+                request={"file": {"file_name": image.name, "content": f}},
+            )
+
+        # Without content_type the part's type comes from the file name.
+        assert multipart_parts(transport.last)["file"] == (
+            "photo.png",
+            "image/png",
+            image.read_bytes(),
+        )
+
+    def test_too_large(self, call, transport):
+        transport.reply(
+            json_response(
+                413, error_body("PAYLOAD_TOO_LARGE", "File too large (max 5MB)", 413)
+            )
+        )
+
+        with pytest.raises(errors.ErrorResponse) as exc:
+            call(
+                "images.upload_image",
+                request={"file": {"file_name": "big.png", "content": b"x"}},
+            )
+
+        assert exc.value.status_code == 413
+        assert exc.value.data.error.code == "PAYLOAD_TOO_LARGE"
 
     def test_duplicate_exposes_existing_image(self, call, transport):
         transport.reply(
@@ -181,14 +214,14 @@ class TestListImages:
 
 
 class TestListImagesPagination:
-    def test_next_follows_has_more(self, sdk, transport):
+    def test_next_follows_has_more(self, call, transport):
         transport.reply(
             json_response(200, list_page(0, 2, has_more=True)),
             json_response(200, list_page(2, 1, has_more=False)),
         )
 
-        first = sdk.images.list_images(limit=2, path="blog")
-        second = first.next()
+        first = call("images.list_images", limit=2, path="blog")
+        second = call.run(first.next())
 
         assert second is not None
         assert dict(transport.last.url.params) == {
@@ -196,29 +229,53 @@ class TestListImagesPagination:
             "offset": "2",
             "path": "blog",
         }
-        assert second.next() is None
+        assert second.image_list_response.offset == 2
+        assert call.run(second.next()) is None
         assert len(transport.requests) == 2
 
-    def test_full_page_without_has_more_is_last(self, sdk, transport):
-        transport.reply(json_response(200, list_page(0, 2, has_more=False)))
+    def test_next_continues_from_the_server_offset(self, call, transport):
+        # The next page starts after the page the server returned, whatever was asked.
+        transport.reply(
+            json_response(200, list_page(4, 2, has_more=True)),
+            json_response(200, list_page(6, 1, has_more=False)),
+        )
 
-        assert sdk.images.list_images(limit=2).next() is None
-        assert len(transport.requests) == 1
+        first = call("images.list_images", limit=2, offset=999)
+        call.run(first.next())
 
-    def test_async_next(self, sdk, transport):
+        assert transport.last.url.params["offset"] == "6"
+
+    def test_next_keeps_the_per_call_options(self, call, transport):
         transport.reply(
             json_response(200, list_page(0, 2, has_more=True)),
             json_response(200, list_page(2, 1, has_more=False)),
         )
 
-        async def pages():
-            first = await sdk.images.list_images_async(limit=2)
-            second = await first.next()
-            assert second is not None
-            assert transport.last.url.params["offset"] == "2"
-            assert await second.next() is None
+        first = call(
+            "images.list_images",
+            limit=2,
+            server_url="http://other.local",
+            timeout_ms=2000,
+            http_headers={"X-E2E-Run": "1"},
+        )
+        call.run(first.next())
 
-        asyncio.run(pages())
+        req = transport.last
+        assert req.url.host == "other.local"
+        assert req.headers["x-e2e-run"] == "1"
+        assert req.extensions["timeout"]["read"] == 2
+
+    def test_full_page_without_has_more_is_last(self, call, transport):
+        transport.reply(json_response(200, list_page(0, 2, has_more=False)))
+
+        assert call.run(call("images.list_images", limit=2).next()) is None
+        assert len(transport.requests) == 1
+
+    def test_empty_page_is_last_even_with_has_more(self, call, transport):
+        transport.reply(json_response(200, list_page(0, 0, has_more=True)))
+
+        assert call.run(call("images.list_images").next()) is None
+        assert len(transport.requests) == 1
 
 
 class TestSearchImages:
@@ -241,6 +298,34 @@ class TestSearchImages:
         assert res.search_response.results[0].cdn_url == LIST_ITEM["cdn_url"]
         assert res.search_response.query == "photo"
 
+    def test_encodes_the_query(self, call, transport):
+        q = "summer & sea/2024 #1 사진"
+        transport.reply(json_response(200, {"results": [], "total": 0, "query": q}))
+
+        call("images.search_images", q=q)
+
+        assert transport.last.url.params["q"] == q
+        assert " " not in transport.last.url.query.decode()
+
+    def test_rejected_query(self, call, transport):
+        transport.reply(
+            json_response(
+                400,
+                error_body(
+                    "VALIDATION_ERROR",
+                    "Request validation failed",
+                    400,
+                    details=[{"path": "q", "message": "Too small", "code": "too_small"}],
+                ),
+            )
+        )
+
+        with pytest.raises(errors.ErrorResponse) as exc:
+            call("images.search_images", q="")
+
+        assert transport.last.url.params["q"] == ""
+        assert exc.value.data.error.details[0]["path"] == "q"
+
 
 class TestGetImage:
     def test_parses_metadata_response(self, call, transport):
@@ -256,20 +341,6 @@ class TestGetImage:
         assert meta.metadata.dominant_color == "ff5733"
         assert meta.urls.jpeg.endswith(".jpg")
         assert meta.links.delete == "/api/v1/images/a1b2c3d4e5f60718"
-
-    def test_encodes_the_id(self, call, transport):
-        transport.reply(json_response(200, METADATA_RESPONSE))
-
-        call("images.get_image", id="../settings")
-
-        assert transport.last.url.raw_path == b"/api/v1/images/..%2Fsettings"
-
-    @pytest.mark.parametrize("bad", ["", ".", ".."])
-    def test_rejects_ids_that_change_the_route(self, call, transport, bad):
-        with pytest.raises(ValueError):
-            call("images.get_image", id=bad)
-
-        assert not transport.requests
 
     def test_not_found(self, call, transport):
         transport.reply(
@@ -364,6 +435,15 @@ class TestUpdateVisibility:
         assert exc.value.data.error.code == code
 
 
+PATH_DELETED = {
+    "success": True,
+    "message": "Path deleted",
+    "remaining_paths": ["other.png"],
+    "image_deleted": False,
+    "deleted_at": "2026-12-16T10:00:00.000Z",
+}
+
+
 class TestDeleteImagePath:
     def test_keeps_slashes_in_filepath(self, call, transport):
         transport.reply(
@@ -412,7 +492,8 @@ class TestDeleteImagePath:
         )
 
     @pytest.mark.parametrize(
-        "bad", ["../../abc", "x/../photo.webp", "./x.png", "blog//x.png", "/x.png"]
+        "bad",
+        ["", "../../abc", "x/../photo.webp", "./x.png", "blog//x.png", "/x.png", "blog/"],
     )
     def test_rejects_filepaths_that_change_the_route(self, call, transport, bad):
         with pytest.raises(ValueError):
@@ -420,8 +501,23 @@ class TestDeleteImagePath:
 
         assert not transport.requests
 
-    def test_rejects_a_dot_username(self, call, transport):
-        with pytest.raises(ValueError):
-            call("images.delete_image_path", username="..", filepath="x.png")
+    def test_encodes_unicode_and_a_slash_in_the_username(self, call, transport):
+        transport.reply(json_response(200, PATH_DELETED))
 
-        assert not transport.requests
+        call("images.delete_image_path", username="a/b", filepath="여름/사진.png")
+
+        assert transport.last.url.raw_path == (
+            b"/api/v1/images/path/a%2Fb/%EC%97%AC%EB%A6%84/%EC%82%AC%EC%A7%84.png"
+        )
+
+    def test_other_users_path_is_forbidden(self, call, transport):
+        transport.reply(
+            json_response(
+                403, error_body("FORBIDDEN", "Forbidden", 403)
+            )
+        )
+
+        with pytest.raises(errors.ErrorResponse) as exc:
+            call("images.delete_image_path", username="someone", filepath="x.png")
+
+        assert exc.value.status_code == 403

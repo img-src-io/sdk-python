@@ -5,9 +5,11 @@ These tests run against a real API server and require:
   - IMGSRC_SERVER_URL: The API server URL (e.g. https://api-dev.img-src.io)
 """
 
+import asyncio
 import os
 import struct
 import time
+import uuid
 import zlib
 
 import pytest
@@ -23,8 +25,16 @@ skip_no_api_key = pytest.mark.skipif(
     reason="IMGSRC_API_KEY and IMGSRC_SERVER_URL must be set",
 )
 
+# One id per run keeps names and image content unique when runs overlap
+# (the API rejects an upload whose bytes it already stores with 409).
+RUN_ID = uuid.uuid4().hex[:12]
+FOLDER = f"__sdk_e2e_test/python/{RUN_ID}"
+FILE_NAME = f"sdk-e2e-{RUN_ID}.png"
 
-def make_png_bytes(width: int = 100, height: int = 100, color: tuple = (255, 0, 0)) -> bytes:
+
+def make_png_bytes(
+    width: int = 100, height: int = 100, color: tuple = (255, 0, 0), text: str = ""
+) -> bytes:
     """Generate a minimal valid PNG file using only stdlib (struct + zlib)."""
     signature = b"\x89PNG\r\n\x1a\n"
 
@@ -32,19 +42,17 @@ def make_png_bytes(width: int = 100, height: int = 100, color: tuple = (255, 0, 
     ihdr_data = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     ihdr = _make_chunk(b"IHDR", ihdr_data)
 
+    # tEXt, which makes the bytes unique without changing the pixels
+    extra = _make_chunk(b"tEXt", b"Comment\x00" + text.encode()) if text else b""
+
     # IDAT
-    raw_rows = b""
-    for _ in range(height):
-        raw_rows += b"\x00"  # filter byte (None)
-        for _ in range(width):
-            raw_rows += bytes(color)
-    compressed = zlib.compress(raw_rows)
-    idat = _make_chunk(b"IDAT", compressed)
+    row = b"\x00" + bytes(color) * width  # filter byte (None), then the pixels
+    idat = _make_chunk(b"IDAT", zlib.compress(row * height))
 
     # IEND
     iend = _make_chunk(b"IEND", b"")
 
-    return signature + ihdr + idat + iend
+    return signature + ihdr + extra + idat + iend
 
 
 def _make_chunk(chunk_type: bytes, data: bytes) -> bytes:
@@ -52,37 +60,39 @@ def _make_chunk(chunk_type: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + chunk + struct.pack(">I", zlib.crc32(chunk) & 0xFFFFFFFF)
 
 
-def retry_until(fn, max_retries=5, delay=2.0):
-    """Retry a callable with backoff until it returns a truthy value."""
-    for i in range(max_retries):
+def wait_for(fn, timeout: float = 15.0):
+    """Call ``fn`` until it returns a truthy value, or return None after ``timeout`` seconds.
+
+    The API is eventually consistent, so a new upload can take a moment to show up
+    in list and search. Polling starts fast and backs off to one call per second.
+    """
+    deadline = time.monotonic() + timeout
+    interval = 0.1
+    while True:
         result = fn()
-        if result:
-            return result
-        if i < max_retries - 1:
-            time.sleep(delay * (i + 1))
-    return None
+        if result or time.monotonic() >= deadline:
+            return result or None
+        time.sleep(min(interval, max(0.0, deadline - time.monotonic())))
+        interval = min(interval * 2, 1.0)
 
 
 @pytest.fixture(scope="module")
 def sdk():
-    s = Imgsrc(bearer_auth=API_KEY, server_url=SERVER_URL)
-    yield s
+    with Imgsrc(bearer_auth=API_KEY, server_url=SERVER_URL) as s:
+        yield s
 
 
 @pytest.fixture(scope="module")
 def uploaded_image(sdk):
     """Upload a test image and return its metadata. Cleaned up after all tests."""
-    unique = int(time.time())
-    png_data = make_png_bytes(color=(unique % 256, (unique >> 8) % 256, 0))
-
     res = sdk.images.upload_image(
         request={
             "file": {
-                "file_name": "test-image.png",
-                "content": png_data,
+                "file_name": FILE_NAME,
+                "content": make_png_bytes(text=RUN_ID),
                 "content_type": "image/png",
             },
-            "target_path": f"__sdk_e2e_test/python/{unique}",
+            "target_path": FOLDER,
         }
     )
     assert res.upload_response is not None
@@ -90,11 +100,12 @@ def uploaded_image(sdk):
 
     yield image_data
 
-    # Cleanup: delete the uploaded image
+    # TestDeleteImage normally deletes it first; only a 404 is expected here.
     try:
         sdk.images.delete_image(id=image_data.id)
-    except Exception:
-        pass
+    except errors.ErrorResponse as e:
+        if e.status_code != 404:
+            raise
 
 
 @skip_no_api_key
@@ -128,33 +139,45 @@ class TestUpload:
         assert uploaded_image.format_ == "png"
         assert uploaded_image.visibility == "public"
         # target_path is a folder: the API appends the uploaded file's name.
-        assert uploaded_image.paths[0].startswith("__sdk_e2e_test/python/")
-        assert uploaded_image.paths[0].endswith("/test-image.png")
+        assert uploaded_image.paths == [f"{FOLDER}/{FILE_NAME}"]
 
 
 @skip_no_api_key
 class TestListImages:
     def test_list_images(self, sdk, uploaded_image):
-        res = sdk.images.list_images(limit=50)
-        assert res is not None
-        assert res.image_list_response is not None
-        assert res.image_list_response.total >= 0
-        assert isinstance(res.image_list_response.images, list)
+        def listed():
+            page = sdk.images.list_images(path=FOLDER).image_list_response
+            assert page is not None
+            return any(img.id == uploaded_image.id for img in page.images)
+
+        assert wait_for(listed), f"Uploaded image {uploaded_image.id} not listed in {FOLDER}"
 
 
 @skip_no_api_key
 class TestSearchImages:
     def test_search_images(self, sdk, uploaded_image):
         def search():
-            res = sdk.images.search_images(q="test-image")
-            if res.search_response and res.search_response.results:
-                for img in res.search_response.results:
-                    if img.id == uploaded_image.id:
-                        return img
-            return None
+            res = sdk.images.search_images(q=f"sdk-e2e-{RUN_ID}")
+            assert res.search_response is not None
+            return next(
+                (img for img in res.search_response.results if img.id == uploaded_image.id),
+                None,
+            )
 
-        found = retry_until(search, max_retries=5, delay=2.0)
+        found = wait_for(search)
         assert found is not None, f"Uploaded image {uploaded_image.id} not found in search"
+
+
+@skip_no_api_key
+class TestAsync:
+    def test_get_image_async(self, uploaded_image):
+        async def get():
+            async with Imgsrc(bearer_auth=API_KEY, server_url=SERVER_URL) as client:
+                return await client.images.get_image_async(id=uploaded_image.id)
+
+        res = asyncio.run(get())
+        assert res.metadata_response is not None
+        assert res.metadata_response.id == uploaded_image.id
 
 
 @skip_no_api_key
@@ -202,7 +225,7 @@ class TestSignedURL:
 @skip_no_api_key
 class TestPresets:
     def test_preset_crud(self, sdk):
-        preset_name = f"sdk-e2e-test-{int(time.time())}"
+        preset_name = f"sdk-e2e-{RUN_ID}"
 
         # List presets
         try:
@@ -262,20 +285,21 @@ class TestSettingsUpdate:
 
         # Change quality
         new_quality = 75 if original_quality != 75 else 85
-        update_res = sdk.settings.update_settings(
-            request={"default_quality": new_quality}
-        )
-        assert update_res.settings_update_response is not None
+        try:
+            update_res = sdk.settings.update_settings(
+                request={"default_quality": new_quality}
+            )
+            assert update_res.settings_update_response is not None
 
-        # Verify the change
-        verify = sdk.settings.get_settings()
-        assert verify.settings_response is not None
-        assert verify.settings_response.settings.default_quality == new_quality
-
-        # Revert
-        sdk.settings.update_settings(
-            request={"default_quality": original_quality}
-        )
+            # Verify the change
+            verify = sdk.settings.get_settings()
+            assert verify.settings_response is not None
+            assert verify.settings_response.settings.default_quality == new_quality
+        finally:
+            # Revert
+            sdk.settings.update_settings(
+                request={"default_quality": original_quality}
+            )
 
         # Verify revert
         final = sdk.settings.get_settings()

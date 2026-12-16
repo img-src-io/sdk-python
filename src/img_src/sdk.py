@@ -64,14 +64,14 @@ class Imgsrc(BaseSDK):
         """
         client_supplied = client is not None
         if client is None:
-            client = httpx.Client(follow_redirects=True)
+            client = httpx.Client(follow_redirects=True, timeout=None)
         assert isinstance(
             client, HttpClient
         ), "The provided client must implement the HttpClient protocol."
 
         async_client_supplied = async_client is not None
         if async_client is None:
-            async_client = httpx.AsyncClient(follow_redirects=True)
+            async_client = httpx.AsyncClient(follow_redirects=True, timeout=None)
         assert isinstance(
             async_client, AsyncHttpClient
         ), "The provided async_client must implement the AsyncHttpClient protocol."

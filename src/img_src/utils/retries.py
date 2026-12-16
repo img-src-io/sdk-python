@@ -75,34 +75,10 @@ def _parse_retry_after_header(response: httpx.Response) -> Optional[int]:
     return None
 
 
-def _get_sleep_interval(
-    exception: Exception,
-    initial_interval: int,
-    max_interval: int,
-    exponent: float,
-    retries: int,
-) -> float:
-    """Get sleep interval for retry with exponential backoff.
-
-    Args:
-        exception: The exception that triggered the retry.
-        initial_interval: Initial retry interval in milliseconds.
-        max_interval: Maximum retry interval in milliseconds.
-        exponent: Base for exponential backoff calculation.
-        retries: Current retry attempt count.
-
-    Returns:
-        Sleep interval in seconds.
-    """
-    if (
-        isinstance(exception, TemporaryError)
-        and exception.retry_after is not None
-        and exception.retry_after > 0
-    ):
-        return exception.retry_after / 1000
-
-    sleep = (initial_interval / 1000) * exponent**retries + random.uniform(0, 1)
-    return min(sleep, max_interval / 1000)
+def _backoff_interval(backoff: BackoffStrategy, attempt: int) -> float:
+    """Exponential backoff for ``attempt`` (0-based) plus up to 1 s of jitter, in seconds."""
+    sleep = (backoff.initial_interval / 1000) * backoff.exponent**attempt + random.uniform(0, 1)
+    return min(sleep, backoff.max_interval / 1000)
 
 
 RETRY_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
@@ -120,6 +96,23 @@ def _permanent(config: RetryConfig, exception: Exception) -> bool:
     return not (connection_error and config.retry_connection_errors)
 
 
+def _sleep_within_budget(
+    exception: Exception, backoff: BackoffStrategy, start: float, attempt: int
+) -> Optional[float]:
+    """Seconds to wait before the next attempt, or None once ``max_elapsed_time`` is spent.
+
+    A backoff wait is shortened to the time left. A ``Retry-After`` longer than the
+    time left ends the retries at once: retrying sooner would only get another 429.
+    """
+    remaining = backoff.max_elapsed_time / 1000 - (time.monotonic() - start)
+    if remaining <= 0:
+        return None
+    retry_after = exception.retry_after if isinstance(exception, TemporaryError) else None
+    if retry_after is not None and retry_after > 0:
+        return retry_after / 1000 if retry_after / 1000 <= remaining else None
+    return min(_backoff_interval(backoff, attempt), remaining)
+
+
 def retry(func: Callable[[], httpx.Response], config: RetryConfig) -> httpx.Response:
     """Call ``func`` until it returns a non-retryable response or the time budget runs out."""
     if config.strategy != "backoff":
@@ -133,19 +126,12 @@ def retry(func: Callable[[], httpx.Response], config: RetryConfig) -> httpx.Resp
         except Exception as exception:  # pylint: disable=broad-exception-caught
             if not isinstance(exception, TemporaryError) and _permanent(config, exception):
                 raise
-            if (time.monotonic() - start) * 1000 > backoff.max_elapsed_time:
+            sleep = _sleep_within_budget(exception, backoff, start, attempt)
+            if sleep is None:
                 if isinstance(exception, TemporaryError):
                     return exception.response
                 raise
-            time.sleep(
-                _get_sleep_interval(
-                    exception,
-                    backoff.initial_interval,
-                    backoff.max_interval,
-                    backoff.exponent,
-                    attempt,
-                )
-            )
+            time.sleep(sleep)
             attempt += 1
 
 
@@ -164,17 +150,10 @@ async def retry_async(
         except Exception as exception:  # pylint: disable=broad-exception-caught
             if not isinstance(exception, TemporaryError) and _permanent(config, exception):
                 raise
-            if (time.monotonic() - start) * 1000 > backoff.max_elapsed_time:
+            sleep = _sleep_within_budget(exception, backoff, start, attempt)
+            if sleep is None:
                 if isinstance(exception, TemporaryError):
                     return exception.response
                 raise
-            await asyncio.sleep(
-                _get_sleep_interval(
-                    exception,
-                    backoff.initial_interval,
-                    backoff.max_interval,
-                    backoff.exponent,
-                    attempt,
-                )
-            )
+            await asyncio.sleep(sleep)
             attempt += 1

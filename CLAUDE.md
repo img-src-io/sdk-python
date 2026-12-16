@@ -53,6 +53,14 @@ src/img_src/
 - `basesdk` imports `img_src.errors` inside `parse()`/`_error()` so `import img_src` stays light; models load with the first resource.
 - Responses are wrapped (`UploadImageResponse.upload_response`, `.http_meta`); `ListImagesResponse.next()` pages with the API's `has_more`.
 - Auth: Bearer token (`bearer_auth`), a string or a callable read on every request.
+- Retries never wait past `max_elapsed_time`: the last backoff wait is cut to the time left, and a `Retry-After` longer than that returns the 429 at once. Without `timeout_ms` the request uses the httpx client's own timeout (`USE_CLIENT_DEFAULT`); the clients the SDK creates are built with `timeout=None`.
+
+## Tests
+
+- Unit tests fake only the httpx transport (`tests/conftest.py`: `Transport`). The `call` fixture runs each test through the sync and the async method; `call.run(page.next())` awaits in async mode.
+- `tests/test_client.py` holds the per-operation tables (`OPERATIONS`, `PATH_PARAMETERS`). Add a new operation there and every route, option, error and path-encoding check covers it.
+- Retry tests take the `clock` fixture, which swaps the clock, sleeps and jitter of `img_src.utils.retries` only. No unit test sleeps for real.
+- `tests/test_e2e.py` needs `IMGSRC_API_KEY` and `IMGSRC_SERVER_URL`. Names and image bytes carry a per-run id, and list/search use `wait_for`, a bounded poll that returns as soon as the image shows up.
 
 ## API contract notes
 
