@@ -1,5 +1,6 @@
 """Settings and Usage: the request each method sends and how it parses responses."""
 
+import pydantic
 import pytest
 
 from img_src import models
@@ -47,6 +48,12 @@ class TestUpdateSettings:
         )
 
         assert transport.last_json() == {"default_max_width": None, "theme": "light"}
+
+    def test_invalid_request_is_not_sent(self, call, transport):
+        with pytest.raises(pydantic.ValidationError):
+            call("settings.update_settings", request={"default_quality": "high"})
+
+        assert not transport.requests
 
 
 class TestGetUsage:

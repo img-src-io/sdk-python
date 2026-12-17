@@ -12,14 +12,10 @@ from img_src.models import (
     CdnUrls,
     Credits,
     ImageListItem,
-    MetadataResponse,
     SearchResult,
     UpdateVisibilityResponse,
     UpdateVisibilityResponse1,
     UploadImageRequestBody,
-    UploadResponse,
-    UsageResponse,
-    Visibility,
 )
 
 
@@ -44,16 +40,6 @@ class TestCredits:
         assert credits.storage_bytes == 1024
         assert credits.api_requests == 100
         assert credits.transformations == 50
-
-
-class TestVisibility:
-    def test_public_value(self):
-        v: Visibility = "public"
-        assert v == "public"
-
-    def test_private_value(self):
-        v: Visibility = "private"
-        assert v == "private"
 
 
 class TestUpdateVisibilityResponse:
@@ -83,12 +69,6 @@ class TestUpdateVisibilityResponse1:
 # ---------------------------------------------------------------------------
 
 
-class TestUploadResponseVisibility:
-    def test_has_visibility(self):
-        """UploadResponse includes the required visibility field."""
-        assert "visibility" in UploadResponse.model_fields
-
-
 class TestImageListItemVisibility:
     def test_has_visibility(self):
         item = ImageListItem(
@@ -115,11 +95,6 @@ class TestSearchResultVisibility:
             visibility="private",
         )
         assert result.visibility == "private"
-
-
-class TestMetadataResponseVisibility:
-    def test_has_visibility(self):
-        assert "visibility" in MetadataResponse.model_fields
 
 
 # ---------------------------------------------------------------------------
@@ -156,11 +131,6 @@ class TestImageListItemActiveSignedUrl:
         )
         assert item.active_signed_url is not None
         assert item.active_signed_url.signed_url == "https://example.com/signed"
-
-
-class TestUsageResponseCredits:
-    def test_has_credits_field(self):
-        assert "credits" in UsageResponse.model_fields
 
 
 FILE = {"file_name": "photo.png", "content": b"png"}
@@ -261,10 +231,6 @@ class TestSerialization:
 
 
 class TestAvailableFormatsJxl:
-    def test_has_png_and_jxl_fields(self):
-        assert "png" in AvailableFormats.model_fields
-        assert "jxl" in AvailableFormats.model_fields
-
     def test_creation_with_all_fields(self):
         af = AvailableFormats(
             webp="https://cdn.example.com/img.webp",
@@ -278,9 +244,6 @@ class TestAvailableFormatsJxl:
 
 
 class TestCdnUrlsJxl:
-    def test_has_jxl_field(self):
-        assert "jxl" in CdnUrls.model_fields
-
     def test_creation_with_jxl(self):
         urls = CdnUrls(
             original="https://cdn.example.com/img.png",

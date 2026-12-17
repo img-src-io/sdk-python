@@ -113,7 +113,9 @@ class BaseSDK:
             data=data,
             files=files,
             headers=headers,
-            timeout=timeout_ms / 1000 if timeout_ms is not None else None,
+            # Without timeout_ms the client's own timeout applies; passing None
+            # here would turn off the timeout of a client the caller configured.
+            timeout=timeout_ms / 1000 if timeout_ms is not None else httpx.USE_CLIENT_DEFAULT,
         )
 
     def _retries(self, retries: OptionalNullable[RetryConfig]) -> Optional[RetryConfig]:

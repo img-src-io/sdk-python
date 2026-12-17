@@ -206,7 +206,9 @@ client = Imgsrc(bearer_auth="imgsrc_...", retry_config=retry)  # every call
 client.images.get_image(id="a1b2c3d4e5f60718", retries=retry)  # one call
 ```
 
-Intervals are in milliseconds.
+Intervals are in milliseconds. `max_elapsed_time` bounds the waits of a call: the
+last wait is cut to the time left, and a `Retry-After` longer than the time left
+ends the retries and raises the 429 at once.
 
 ## Configuration
 
@@ -226,6 +228,10 @@ client = Imgsrc(
     debug_logger=logging.getLogger("img_src"),  # logs each request and response
 )
 ```
+
+`timeout_ms` applies to every call and can be overridden per call. Without it, a
+client you pass in keeps its own timeout (5 seconds for a plain `httpx.Client()`),
+and the clients the SDK creates have no timeout.
 
 The SDK closes the httpx clients it creates when you leave its `with` block (or
 `async with` for the async client). It never closes clients you pass in. In a

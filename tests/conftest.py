@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from types import SimpleNamespace
 from typing import Any, Callable, List, Optional, Union
 
 import httpx
@@ -73,28 +74,72 @@ def transport() -> Transport:
 @pytest.fixture
 def sdk(transport: Transport):
     client = transport.client()
+    async_client = transport.async_client()
     with Imgsrc(
         bearer_auth="imgsrc_test",
         server_url=SERVER,
         client=client,
-        async_client=transport.async_client(),
+        async_client=async_client,
     ) as s:
         yield s
     client.close()
+    asyncio.run(async_client.aclose())
+
+
+class Call:
+    """Runs ``"resource.method"`` through its sync or its async variant."""
+
+    def __init__(self, sdk: Imgsrc, mode: str) -> None:
+        self.sdk = sdk
+        self.is_async = mode == "async"
+
+    def __call__(self, operation: str, **kwargs: Any) -> Any:
+        resource, method = operation.split(".")
+        if self.is_async:
+            method += "_async"
+        return self.run(getattr(getattr(self.sdk, resource), method)(**kwargs))
+
+    def run(self, result: Any) -> Any:
+        """Await ``result`` in async mode, e.g. ``call.run(page.next())``."""
+        return asyncio.run(result) if self.is_async else result
 
 
 @pytest.fixture(params=["sync", "async"])
-def call(request, sdk):
-    """Call ``"resource.method"`` through its sync or async variant."""
+def call(request, sdk) -> Call:
+    return Call(sdk, request.param)
 
-    def _call(operation: str, **kwargs: Any) -> Any:
-        resource, method = operation.split(".")
-        if request.param == "async":
-            method += "_async"
-        result = getattr(getattr(sdk, resource), method)(**kwargs)
-        return asyncio.run(result) if request.param == "async" else result
 
-    return _call
+class FakeClock:
+    """The retry loop's clock: sleeping only moves time forward, it never waits."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: List[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+    async def async_sleep(self, seconds: float) -> None:
+        self.sleep(seconds)
+
+
+@pytest.fixture
+def clock(monkeypatch) -> FakeClock:
+    """Replace the clock, sleeps and jitter of ``img_src.utils.retries`` only."""
+    from img_src.utils import retries  # pylint: disable=import-outside-toplevel
+
+    fake = FakeClock()
+    monkeypatch.setattr(
+        retries, "time", SimpleNamespace(monotonic=fake.monotonic, sleep=fake.sleep)
+    )
+    monkeypatch.setattr(retries, "asyncio", SimpleNamespace(sleep=fake.async_sleep))
+    # No jitter, so each backoff interval is exact.
+    monkeypatch.setattr(retries, "random", SimpleNamespace(uniform=lambda a, b: a))
+    return fake
 
 
 # Response bodies in the shapes the API returns (see the OpenAPI schemas).

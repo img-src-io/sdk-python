@@ -1,6 +1,6 @@
 """Presets: the request each method sends and how it parses the API's responses."""
 
-
+import pydantic
 import pytest
 
 from img_src import errors, models
@@ -60,6 +60,26 @@ class TestCreatePreset:
         )
 
         assert transport.last_json()["description"] == "Small"
+
+    def test_duplicate_name(self, call, transport):
+        transport.reply(
+            json_response(409, error_body("CONFLICT", "Preset name already exists", 409))
+        )
+
+        with pytest.raises(errors.ErrorResponse) as exc:
+            call(
+                "presets.create_preset",
+                request={"name": "thumbnail", "params": {"w": 200}},
+            )
+
+        assert exc.value.status_code == 409
+        assert exc.value.data.error.code == "CONFLICT"
+
+    def test_invalid_request_is_not_sent(self, call, transport):
+        with pytest.raises(pydantic.ValidationError):
+            call("presets.create_preset", request={"params": {"w": 200}})
+
+        assert not transport.requests
 
 
 class TestGetPreset:
