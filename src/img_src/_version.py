@@ -1,7 +1,7 @@
 import importlib.metadata
 
 __title__: str = "img-src"
-__version__: str = "0.4.0"
+__version__: str = "0.4.1"
 
 try:
     if __package__ is not None:

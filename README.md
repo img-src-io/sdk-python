@@ -135,14 +135,21 @@ below it (`image_list_response.folders`). Call `next()` on a result to fetch the
 following page. It returns `None` after the last page:
 
 ```python
-res = client.images.list_images(limit=50, path="blog")
+from typing import Optional
+
+from img_src.models import SyncListImagesResponse
+
+res: Optional[SyncListImagesResponse] = client.images.list_images(limit=50, path="blog")
 while res is not None:
     for image in res.image_list_response.images:
         print(image.id, image.paths)
     res = res.next()
 ```
 
-With the async client, `await res.next()`.
+`list_images` returns a `SyncListImagesResponse`, whose `next()` returns the next
+page or `None`. `list_images_async` returns an `AsyncListImagesResponse`; there you
+write `res = await res.next()`. Both are subclasses of `ListImagesResponse`. The
+`Optional[...]` annotation lets mypy accept the loop's last `None`.
 
 ## Presets
 
@@ -189,9 +196,9 @@ response carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
 
 ## Retries
 
-Requests are not retried by default. With a `RetryConfig`, the SDK retries 429,
-500, 502, 503 and 504 responses with exponential backoff, and honours
-`Retry-After`:
+Requests are not retried by default. With a `RetryConfig`, the SDK retries 500,
+502, 503 and 504 responses with exponential backoff, and a 429 after the wait its
+`Retry-After` header asks for:
 
 ```python
 from img_src import BackoffStrategy, Imgsrc, RetryConfig
@@ -209,6 +216,23 @@ client.images.get_image(id="a1b2c3d4e5f60718", retries=retry)  # one call
 Intervals are in milliseconds. `max_elapsed_time` bounds the waits of a call: the
 last wait is cut to the time left, and a `Retry-After` longer than the time left
 ends the retries and raises the 429 at once.
+
+Some failures are never retried:
+
+- A 429 without `Retry-After` is raised at once. The monthly upload limit
+  (`LIMIT_EXCEEDED`) answers this way, and sending the request again gets the same
+  answer. The signed URL limit (30 per minute, `RATE_LIMITED`) also answers
+  without `Retry-After`; wait a minute before you call `create_signed_url` again.
+- POST requests (`upload_image`, `create_preset`, `create_signed_url`) are not
+  idempotent. They are retried only when the API cannot have acted on them: a 429
+  with `Retry-After`, which the API's rate limiter sends before the request runs,
+  and, with `retry_connection_errors=True`, a connection that could not be opened
+  (`httpx.ConnectError`, `httpx.ConnectTimeout`, `httpx.PoolTimeout`). A 5xx, a
+  read timeout or a dropped connection after the request was sent is raised,
+  because the image, preset or signed URL may already exist.
+- GET, PUT, PATCH and DELETE requests retry 5xx responses, and with
+  `retry_connection_errors=True` also `httpx.ConnectError` and every
+  `httpx.TimeoutException`.
 
 ## Configuration
 

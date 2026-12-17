@@ -82,18 +82,40 @@ def _backoff_interval(backoff: BackoffStrategy, attempt: int) -> float:
 
 
 RETRY_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
-"""Responses retried when a RetryConfig is set."""
+"""Responses retried when a RetryConfig is set, subject to :func:`_retryable_response`."""
+
+CONNECTION_ERRORS = (httpx.ConnectError, httpx.TimeoutException)
+"""Errors retried with ``retry_connection_errors`` for GET, PUT, PATCH and DELETE."""
+
+PRE_SEND_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+"""Errors retried for POST: they happen before any byte of the request is sent."""
 
 
-def _classify(res: httpx.Response) -> httpx.Response:
-    if res.status_code in RETRY_STATUS_CODES:
+def _retryable_response(res: httpx.Response, idempotent: bool) -> bool:
+    """Whether ``res`` is worth sending the request again for.
+
+    A 429 without ``Retry-After`` is not retried: the API sends it for quotas such
+    as the monthly upload limit, where a retry gets the same answer, and gives no
+    wait to honour otherwise. A non-idempotent request is retried
+    only on a 429 with ``Retry-After``: the API's rate limiter sets it and rejects the
+    request before it runs, while a 5xx can follow a request that was already stored.
+    """
+    if res.status_code not in RETRY_STATUS_CODES:
+        return False
+    if res.status_code == 429:
+        return "retry-after" in res.headers
+    return idempotent
+
+
+def _classify(res: httpx.Response, idempotent: bool) -> httpx.Response:
+    if _retryable_response(res, idempotent):
         raise TemporaryError(res)
     return res
 
 
-def _permanent(config: RetryConfig, exception: Exception) -> bool:
-    connection_error = isinstance(exception, (httpx.ConnectError, httpx.TimeoutException))
-    return not (connection_error and config.retry_connection_errors)
+def _permanent(config: RetryConfig, exception: Exception, idempotent: bool) -> bool:
+    retryable = CONNECTION_ERRORS if idempotent else PRE_SEND_ERRORS
+    return not (isinstance(exception, retryable) and config.retry_connection_errors)
 
 
 def _sleep_within_budget(
@@ -113,8 +135,15 @@ def _sleep_within_budget(
     return min(_backoff_interval(backoff, attempt), remaining)
 
 
-def retry(func: Callable[[], httpx.Response], config: RetryConfig) -> httpx.Response:
-    """Call ``func`` until it returns a non-retryable response or the time budget runs out."""
+def retry(
+    func: Callable[[], httpx.Response], config: RetryConfig, idempotent: bool = True
+) -> httpx.Response:
+    """Call ``func`` until it returns a non-retryable response or the time budget runs out.
+
+    With ``idempotent=False`` (POST) only failures that prove the request did not
+    reach the API are retried: a connection that could not be opened, or a 429
+    with ``Retry-After``.
+    """
     if config.strategy != "backoff":
         return func()
     backoff = config.backoff
@@ -122,9 +151,11 @@ def retry(func: Callable[[], httpx.Response], config: RetryConfig) -> httpx.Resp
     attempt = 0
     while True:
         try:
-            return _classify(func())
+            return _classify(func(), idempotent)
         except Exception as exception:  # pylint: disable=broad-exception-caught
-            if not isinstance(exception, TemporaryError) and _permanent(config, exception):
+            if not isinstance(exception, TemporaryError) and _permanent(
+                config, exception, idempotent
+            ):
                 raise
             sleep = _sleep_within_budget(exception, backoff, start, attempt)
             if sleep is None:
@@ -136,7 +167,9 @@ def retry(func: Callable[[], httpx.Response], config: RetryConfig) -> httpx.Resp
 
 
 async def retry_async(
-    func: Callable[[], Awaitable[httpx.Response]], config: RetryConfig
+    func: Callable[[], Awaitable[httpx.Response]],
+    config: RetryConfig,
+    idempotent: bool = True,
 ) -> httpx.Response:
     """Async version of :func:`retry`."""
     if config.strategy != "backoff":
@@ -146,9 +179,11 @@ async def retry_async(
     attempt = 0
     while True:
         try:
-            return _classify(await func())
+            return _classify(await func(), idempotent)
         except Exception as exception:  # pylint: disable=broad-exception-caught
-            if not isinstance(exception, TemporaryError) and _permanent(config, exception):
+            if not isinstance(exception, TemporaryError) and _permanent(
+                config, exception, idempotent
+            ):
                 raise
             sleep = _sleep_within_budget(exception, backoff, start, attempt)
             if sleep is None:
