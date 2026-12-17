@@ -221,8 +221,8 @@ Some failures are never retried:
 
 - A 429 without `Retry-After` is raised at once. The monthly upload limit
   (`LIMIT_EXCEEDED`) answers this way, and sending the request again gets the same
-  answer. The signed URL limit (30 per minute, `RATE_LIMITED`) also answers
-  without `Retry-After`; wait a minute before you call `create_signed_url` again.
+  answer. The signed URL limit (30 per minute, `RATE_LIMITED`) sends
+  `Retry-After`, so it is retried like any other rate limit.
 - POST requests (`upload_image`, `create_preset`, `create_signed_url`) are not
   idempotent. They are retried only when the API cannot have acted on them: a 429
   with `Retry-After`, which the API's rate limiter sends before the request runs,
