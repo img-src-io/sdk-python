@@ -190,14 +190,13 @@ class TestEveryOperation:
     def test_honours_per_call_retries(
         self, call, transport, clock, operation, kwargs, method, path, status, body
     ):
-        transport.reply(
-            json_response(503, error_body("SERVICE_UNAVAILABLE", "busy", 503)),
-            json_response(status, body),
-        )
+        # A 429 with Retry-After is the one status every method retries, POST included.
+        transport.reply(rate_limited("1"), json_response(status, body))
 
         call(operation, **kwargs, retries=retry_config())
 
         assert len(transport.requests) == 2
+        assert clock.sleeps == [1.0]
 
 
 # operation, arguments without the path parameter, its name, raw path with {} for it
@@ -375,6 +374,10 @@ def rate_limited(retry_after=None) -> httpx.Response:
     )
 
 
+def unavailable() -> httpx.Response:
+    return json_response(503, error_body("SERVICE_UNAVAILABLE", "busy", 503))
+
+
 def raise_(error: Exception):
     def reply(request: httpx.Request) -> httpx.Response:
         raise error
@@ -410,7 +413,7 @@ class TestRetries:
 
         assert clock.sleeps == [0.25]
 
-    @pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
+    @pytest.mark.parametrize("status", [500, 502, 503, 504])
     def test_retries_temporary_statuses(self, call, transport, clock, status):
         transport.reply(
             json_response(status, error_body("X", "temporary", status)),
@@ -433,7 +436,7 @@ class TestRetries:
         assert clock.sleeps == []
 
     def test_backoff_grows_and_is_capped(self, call, transport, clock):
-        transport.reply(*[rate_limited()] * 5, json_response(200, SETTINGS))
+        transport.reply(*[unavailable()] * 5, json_response(200, SETTINGS))
 
         call(
             "settings.get_settings",
@@ -443,7 +446,7 @@ class TestRetries:
         assert clock.sleeps == [0.1, 0.2, 0.4, 0.5, 0.5]
 
     def test_gives_up_with_the_last_response_within_the_budget(self, call, transport, clock):
-        transport.reply(rate_limited())
+        transport.reply(unavailable())
 
         with pytest.raises(errors.ErrorResponse) as exc:
             call(
@@ -451,13 +454,13 @@ class TestRetries:
                 retries=retry_config(backoff(initial=250, maximum=250, budget=1000)),
             )
 
-        assert exc.value.status_code == 429
-        assert exc.value.data.error.code == "RATE_LIMIT_EXCEEDED"
+        assert exc.value.status_code == 503
+        assert exc.value.data.error.code == "SERVICE_UNAVAILABLE"
         assert clock.sleeps == [0.25, 0.25, 0.25, 0.25]
         assert len(transport.requests) == 5
 
     def test_last_wait_is_cut_to_the_time_left(self, call, transport, clock):
-        transport.reply(rate_limited())
+        transport.reply(unavailable())
 
         with pytest.raises(errors.ErrorResponse):
             call(
@@ -473,7 +476,7 @@ class TestRetries:
 
         # The most jitter there can be: a full second on a 100 ms interval.
         monkeypatch.setattr(retries, "random", SimpleNamespace(uniform=lambda a, b: b))
-        transport.reply(rate_limited(), json_response(200, SETTINGS))
+        transport.reply(unavailable(), json_response(200, SETTINGS))
 
         call(
             "settings.get_settings",
@@ -491,6 +494,33 @@ class TestRetries:
 
         assert exc.value.status_code == 429
         assert exc.value.headers["retry-after"] == "30"
+        assert len(transport.requests) == 1
+        assert clock.sleeps == []
+
+    @pytest.mark.parametrize(
+        "operation,kwargs",
+        [
+            ("settings.get_settings", {}),
+            (
+                "images.upload_image",
+                {"request": {"file": {"file_name": "photo.png", "content": b"x"}}},
+            ),
+        ],
+        ids=["get", "post"],
+    )
+    def test_429_without_retry_after_is_not_retried(
+        self, call, transport, clock, operation, kwargs
+    ):
+        # A quota such as the monthly upload limit: retrying gets the same answer.
+        transport.reply(
+            json_response(429, error_body("LIMIT_EXCEEDED", "Monthly upload limit reached", 429)),
+            json_response(200, SETTINGS),
+        )
+
+        with pytest.raises(errors.ErrorResponse) as exc:
+            call(operation, **kwargs, retries=retry_config(connection_errors=True))
+
+        assert exc.value.data.error.code == "LIMIT_EXCEEDED"
         assert len(transport.requests) == 1
         assert clock.sleeps == []
 
@@ -550,6 +580,76 @@ class TestRetries:
 
         with pytest.raises(errors.ErrorResponse):
             call("settings.get_settings", retries=RetryConfig("none", backoff(), True))
+
+        assert len(transport.requests) == 1
+
+
+POST_OPERATIONS = [op for op in OPERATIONS if op[2] == "POST"]
+
+every_post_operation = pytest.mark.parametrize(
+    "operation,kwargs,method,path,status,body",
+    POST_OPERATIONS,
+    ids=[op[0] for op in POST_OPERATIONS],
+)
+
+
+class TestPostRetries:
+    """A POST is sent again only when the API cannot have acted on it."""
+
+    @every_post_operation
+    @pytest.mark.parametrize("failure", [500, 502, 503, 504])
+    def test_server_errors_are_not_retried(
+        self, call, transport, clock, operation, kwargs, method, path, status, body, failure
+    ):
+        # The API can answer 5xx after it stored the image, preset or signed URL.
+        transport.reply(
+            json_response(failure, error_body("INTERNAL_SERVER_ERROR", "failed", failure)),
+            json_response(status, body),
+        )
+
+        with pytest.raises(errors.ErrorResponse) as exc:
+            call(operation, **kwargs, retries=retry_config(connection_errors=True))
+
+        assert exc.value.status_code == failure
+        assert len(transport.requests) == 1
+
+    @every_post_operation
+    @pytest.mark.parametrize(
+        "error",
+        [
+            httpx.ConnectError("refused"),
+            httpx.ConnectTimeout("connect"),
+            httpx.PoolTimeout("pool"),
+        ],
+        ids=["connect", "connect-timeout", "pool-timeout"],
+    )
+    def test_retries_failures_before_sending(
+        self, call, transport, clock, operation, kwargs, method, path, status, body, error
+    ):
+        transport.reply(raise_(error), json_response(status, body))
+
+        call(operation, **kwargs, retries=retry_config(connection_errors=True))
+
+        assert len(transport.requests) == 2
+
+    @every_post_operation
+    @pytest.mark.parametrize(
+        "error",
+        [
+            httpx.ReadTimeout("slow"),
+            httpx.WriteTimeout("slow"),
+            httpx.ReadError("connection reset"),
+            httpx.RemoteProtocolError("server disconnected"),
+        ],
+        ids=["read-timeout", "write-timeout", "reset", "protocol"],
+    )
+    def test_failures_after_sending_are_raised(
+        self, call, transport, clock, operation, kwargs, method, path, status, body, error
+    ):
+        transport.reply(raise_(error), json_response(status, body))
+
+        with pytest.raises(type(error)):
+            call(operation, **kwargs, retries=retry_config(connection_errors=True))
 
         assert len(transport.requests) == 1
 
@@ -723,3 +823,57 @@ class TestLifecycle:
         assert '{"theme":"dark"}' in request_log
         assert "Status Code: 200" in response_log
         client.close()
+
+
+API_KEY = "imgsrc_s3cr3t_k3y"
+
+
+class TestApiKeyStaysOutOfLogs:
+    @pytest.fixture
+    def logged(self, transport):
+        client, async_client = transport.client(), transport.async_client()
+        sdk = Imgsrc(
+            bearer_auth=API_KEY,
+            server_url=SERVER,
+            client=client,
+            async_client=async_client,
+            debug_logger=logging.getLogger("img_src.test"),
+        )
+        yield sdk
+        client.close()
+        asyncio.run(async_client.aclose())
+
+    @pytest.mark.parametrize("mode", ["sync", "async"])
+    @pytest.mark.parametrize(
+        "status,body",
+        [
+            (200, {**SETTINGS, "message": "Settings updated"}),
+            (401, error_body("UNAUTHORIZED", "Invalid API key", 401)),
+        ],
+        ids=["success", "error"],
+    )
+    def test_debug_log_masks_the_authorization_header(
+        self, logged, transport, caplog, mode, status, body
+    ):
+        transport.reply(json_response(status, body))
+
+        with caplog.at_level(logging.DEBUG, logger="img_src.test"):
+            try:
+                Call(logged, mode)("settings.update_settings", request={"theme": "dark"})
+            except errors.ErrorResponse as e:
+                assert API_KEY not in str(e) and API_KEY not in repr(e)
+
+        assert transport.last.headers["authorization"] == f"Bearer {API_KEY}"
+        request_log, response_log = [r.getMessage() for r in caplog.records]
+        assert "'authorization': '[secure]'" in request_log
+        assert API_KEY not in request_log
+        assert API_KEY not in response_log
+
+    def test_reprs_leave_out_the_api_key(self, logged, transport):
+        transport.reply(json_response(200, SETTINGS))
+
+        res = logged.settings.get_settings()
+
+        assert API_KEY not in repr(logged.sdk_configuration)
+        assert API_KEY not in repr(res)
+        assert API_KEY not in repr(res.http_meta)

@@ -223,7 +223,11 @@ class TestListImagesPagination:
         first = call("images.list_images", limit=2, path="blog")
         second = call.run(first.next())
 
-        assert second is not None
+        page_type = (
+            models.AsyncListImagesResponse if call.is_async else models.SyncListImagesResponse
+        )
+        assert type(first) is page_type and type(second) is page_type
+        assert isinstance(second, models.ListImagesResponse)
         assert dict(transport.last.url.params) == {
             "limit": "2",
             "offset": "2",

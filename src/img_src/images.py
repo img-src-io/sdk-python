@@ -102,7 +102,7 @@ class Images(BaseSDK):
         server_url: Optional[str] = None,
         timeout_ms: Optional[int] = None,
         http_headers: Optional[Mapping[str, str]] = None,
-    ) -> models.ListImagesResponse:
+    ) -> models.SyncListImagesResponse:
         r"""List images
 
         Lists the images directly inside ``path`` and the folders below it.
@@ -128,7 +128,7 @@ class Images(BaseSDK):
         )
         page = parse(res, 200, models.ImageListResponse)
 
-        def next_page() -> Optional[models.ListImagesResponse]:
+        def next_page() -> Optional[models.SyncListImagesResponse]:
             if not page.has_more or not page.images:
                 return None
             return self.list_images(
@@ -141,7 +141,7 @@ class Images(BaseSDK):
                 http_headers=http_headers,
             )
 
-        return models.ListImagesResponse(
+        return models.SyncListImagesResponse(
             image_list_response=page,
             http_meta=models.HTTPMetadata(request=req, response=res),
             next=next_page,
@@ -157,7 +157,7 @@ class Images(BaseSDK):
         server_url: Optional[str] = None,
         timeout_ms: Optional[int] = None,
         http_headers: Optional[Mapping[str, str]] = None,
-    ) -> models.ListImagesResponse:
+    ) -> models.AsyncListImagesResponse:
         r"""List images. Async version of :meth:`list_images`; ``await res.next()``."""
         req, res = await self._request_async(
             "GET",
@@ -170,7 +170,7 @@ class Images(BaseSDK):
         )
         page = parse(res, 200, models.ImageListResponse)
 
-        async def next_page() -> Optional[models.ListImagesResponse]:
+        async def next_page() -> Optional[models.AsyncListImagesResponse]:
             if not page.has_more or not page.images:
                 return None
             return await self.list_images_async(
@@ -183,7 +183,7 @@ class Images(BaseSDK):
                 http_headers=http_headers,
             )
 
-        return models.ListImagesResponse(
+        return models.AsyncListImagesResponse(
             image_list_response=page,
             http_meta=models.HTTPMetadata(request=req, response=res),
             next=next_page,

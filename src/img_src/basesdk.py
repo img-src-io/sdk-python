@@ -172,7 +172,7 @@ class BaseSDK:
             return res
 
         retry_config = self._retries(retries)
-        res = retry(send, retry_config) if retry_config else send()
+        res = retry(send, retry_config, method != "POST") if retry_config else send()
         return req, res
 
     async def _request_async(
@@ -206,5 +206,7 @@ class BaseSDK:
             return res
 
         retry_config = self._retries(retries)
-        res = await (retry_async(send, retry_config) if retry_config else send())
+        res = await (
+            retry_async(send, retry_config, method != "POST") if retry_config else send()
+        )
         return req, res

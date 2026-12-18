@@ -1,6 +1,6 @@
 [project]
 name = "img-src"
-version = "0.4.0"
+version = "0.4.1"
 description = "Official Python SDK for img-src.io - Developer-first image CDN"
 authors = [{ name = "Taehun", email = "taehun@taehun.dev" }]
 readme = "README.md"
@@ -40,6 +40,6 @@ explicit_package_bases = true
 mypy_path = "src"
 
 [tool.pyright]
-include = ["src"]
+include = ["src", "tests/typecheck"]
 venvPath = "."
 venv = ".venv"

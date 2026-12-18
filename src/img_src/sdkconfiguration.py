@@ -20,8 +20,10 @@ class SDKConfiguration:
     async_client: Union[AsyncHttpClient, None]
     async_client_supplied: bool
     debug_logger: Logger
-    security: Union[str, Callable[[], str]]
-    """API key (``imgsrc_...``), or a callable that returns one per request."""
+    security: Union[str, Callable[[], str]] = field(repr=False)
+    """API key (``imgsrc_...``), or a callable that returns one per request.
+
+    Left out of ``repr()`` so logging the configuration never prints the key."""
     server_url: Optional[str] = None
     server_idx: int = 0
     user_agent: str = __user_agent__
