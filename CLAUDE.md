@@ -40,7 +40,7 @@ src/img_src/
 ├── models/             # Pydantic models + TypedDict twins (request bodies, responses, *op.py response wrappers)
 ├── errors/             # ImgsrcError → ErrorResponse, ImgsrcDefaultError, ResponseValidationError
 ├── types/              # BaseModel config, Nullable, OptionalNullable, UNSET sentinel
-├── utils/              # retries (RetryConfig, BackoffStrategy; retries 429/500/502/503/504), logger
+├── utils/              # retries (RetryConfig, BackoffStrategy; rules under Key patterns), logger
 └── _version.py         # __version__ and the User-Agent string
 ```
 
@@ -51,8 +51,9 @@ src/img_src/
 - Request bodies are serialized with `body(Model, value)`. One serializer on `types.BaseModel` drops fields left `UNSET` and `None` on optional fields that default to `None`; a nullable field defaulting to `UNSET` keeps an explicit `None` and sends `null` (that is how `description=None` clears a preset description).
 - Response enums (`visibility`, `plan_status`) are typed `Union[Literal[...], str]` so a new server value does not break parsing; request parameters use the closed `Literal`.
 - `basesdk` imports `img_src.errors` inside `parse()`/`_error()` so `import img_src` stays light; models load with the first resource.
-- Responses are wrapped (`UploadImageResponse.upload_response`, `.http_meta`); `ListImagesResponse.next()` pages with the API's `has_more`.
-- Auth: Bearer token (`bearer_auth`), a string or a callable read on every request.
+- Responses are wrapped (`UploadImageResponse.upload_response`, `.http_meta`); `ListImagesResponse.next()` pages with the API's `has_more`. `list_images` returns `SyncListImagesResponse` and `list_images_async` returns `AsyncListImagesResponse` (`models/listimagesop.py`), so `next()` types as a page in sync code and as an awaitable in async code. `tests/test_typing.py` runs mypy over `tests/typecheck/pagination.py` to keep it that way.
+- Auth: Bearer token (`bearer_auth`), a string or a callable read on every request. `SDKConfiguration.security` is `field(repr=False)`, because the dataclass repr printed the key; `TestApiKeyStaysOutOfLogs` checks reprs and debug logs.
+- Retries cover 500, 502, 503, 504 and a 429 that carries `Retry-After`. A 429 without it (the monthly upload limit, `LIMIT_EXCEEDED`) is raised at once. POST (`upload_image`, `create_preset`, `create_signed_url`) is retried only on a 429 with `Retry-After`, which the API's rate limiter sends before any handler runs, and, with `retry_connection_errors`, on `PRE_SEND_ERRORS` (`ConnectError`, `ConnectTimeout`, `PoolTimeout`). Never on a 5xx or a read timeout: those handlers can answer 500 after they stored the result, and a retry then gets 409. `basesdk` passes `method != "POST"` to `retry()` for this.
 - Retries never wait past `max_elapsed_time`: the last backoff wait is cut to the time left, and a `Retry-After` longer than that returns the 429 at once. Without `timeout_ms` the request uses the httpx client's own timeout (`USE_CLIENT_DEFAULT`); the clients the SDK creates are built with `timeout=None`.
 
 ## Tests
